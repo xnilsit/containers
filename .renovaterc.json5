@@ -28,6 +28,12 @@
       commitMessageExtra: "( {{currentVersion}} → {{newVersion}} )",
     },
     {
+      description: "The extension is built per PostgreSQL major, and home-ops moves a cluster to a new major with a planned pg_upgrade; raise this with it",
+      matchDatasources: ["docker"],
+      matchPackageNames: ["ghcr.io/cloudnative-pg/postgresql"],
+      allowedVersions: "<19",
+    },
+    {
       description: "Every TimescaleDB release goes through home-ops review; the extension version must step through ALTER EXTENSION there",
       matchFileNames: ["apps/timescaledb-cnpg/**"],
       automerge: false,
