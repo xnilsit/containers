@@ -23,7 +23,10 @@ target "image" {
     VERSION = "${VERSION}"
   }
   labels = {
-    "org.opencontainers.image.source" = "${SOURCE}"
+    // The upstream project. image.source is left to the workflow's metadata,
+    // which names this repository; GHCR links the package to the repository
+    // that label names.
+    "org.opencontainers.image.url" = "${SOURCE}"
     "org.opencontainers.image.version" = "${VERSION}"
   }
 }

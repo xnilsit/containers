@@ -132,7 +132,6 @@ jobs:
             type=raw,value=rolling
           labels: |
             org.opencontainers.image.title=${{ matrix.app }}
-            org.opencontainers.image.url=https://github.com/${{ github.repository }}/tree/main/apps/${{ matrix.app }}
 
       # Built and loaded first, so the tests below run before anything is pushed.
       - name: Build
