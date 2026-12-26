@@ -1,0 +1,215 @@
+---
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: Build
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - apps/**
+  pull_request:
+    paths:
+      - apps/**
+      - .github/workflows/build.yaml
+  workflow_dispatch:
+    inputs:
+      app:
+        type: string
+        description: App name (a folder under apps/)
+        required: true
+      release:
+        type: boolean
+        description: Push the image to GHCR
+        required: false
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changed:
+    name: Changed Apps
+    runs-on: ubuntu-26.04
+    outputs:
+      apps: ${{ steps.apps.outputs.apps }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Get Changed Apps
+        id: apps
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_APP: ${{ inputs.app }}
+          BEFORE: ${{ github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          all() { find apps -mindepth 1 -maxdepth 1 -type d -printf '%f\n'; }
+          case "${EVENT}" in
+            workflow_dispatch)
+              [ -d "apps/${INPUT_APP}" ] || { echo "::error::apps/${INPUT_APP} does not exist"; exit 1; }
+              apps="${INPUT_APP}"
+              ;;
+            pull_request)
+              files="$(git diff --name-only "${BASE_SHA}...HEAD")"
+              if grep -qx '.github/workflows/build.yaml' <<<"${files}"; then
+                apps="$(all)"
+              else
+                apps="$(grep -oP '^apps/\K[^/]+(?=/)' <<<"${files}" || true)"
+              fi
+              ;;
+            push)
+              # The first push to a branch has no previous commit to compare with.
+              if [ "${BEFORE}" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+                apps="$(all)"
+              else
+                apps="$(git diff --name-only "${BEFORE}" HEAD | grep -oP '^apps/\K[^/]+(?=/)' || true)"
+              fi
+              ;;
+          esac
+          # Only apps that still exist; a deleted folder has nothing to build.
+          json="$(sort -u <<<"${apps}" | while read -r a; do [ -n "${a}" ] && [ -f "apps/${a}/docker-bake.hcl" ] && echo "${a}"; done | jq -Rnc '[inputs]')"
+          echo "apps=${json}" >> "${GITHUB_OUTPUT}"
+          echo "Apps: ${json}" >> "${GITHUB_STEP_SUMMARY}"
+
+  build:
+    if: ${{ needs.changed.outputs.apps != '[]' }}
+    name: Build ${{ matrix.app }}
+    needs:
+      - changed
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJSON(needs.changed.outputs.apps) }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    env:
+      APP: ${{ matrix.app }}
+      RELEASE: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.release) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Get App Options
+        id: options
+        working-directory: apps/${{ matrix.app }}
+        run: |
+          set -euo pipefail
+          print="$(docker buildx bake image-all --print --progress=quiet)"
+          version="$(jq -er '.target."image-all".labels."org.opencontainers.image.version"' <<<"${print}")"
+          platforms="$(jq -er '.target."image-all".platforms | join(",")' <<<"${print}")"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+          echo "platforms=${platforms}" >> "${GITHUB_OUTPUT}"
+          echo "${APP} ${version} (${platforms})" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Build Metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          flavor: latest=false
+          images: ghcr.io/${{ github.repository_owner }}/${{ matrix.app }}
+          tags: |
+            type=raw,value=${{ steps.options.outputs.version }}
+            type=raw,value=rolling
+          labels: |
+            org.opencontainers.image.title=${{ matrix.app }}
+            org.opencontainers.image.url=https://github.com/${{ github.repository }}/tree/main/apps/${{ matrix.app }}
+
+      # Built and loaded first, so the tests below run before anything is pushed.
+      - name: Build
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          source: ./apps/${{ matrix.app }}
+          files: |
+            ./docker-bake.hcl
+            cwd://${{ steps.meta.outputs.bake-file }}
+          targets: image
+          set: |
+            *.platform=linux/amd64
+            *.output=type=docker
+            *.cache-from=type=gha,scope=${{ matrix.app }}
+            *.cache-to=${{ env.RELEASE == 'true' && format('type=gha,scope={0},mode=max', matrix.app) || '' }}
+
+      - name: Test
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/${{ matrix.app }}:${{ steps.options.outputs.version }}
+        run: |
+          if [ -x "apps/${APP}/test.sh" ]; then
+            "apps/${APP}/test.sh" "${IMAGE}"
+          else
+            echo "apps/${APP}/test.sh does not exist, nothing to run"
+          fi
+
+      - name: Log In To GHCR
+        if: ${{ env.RELEASE == 'true' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # From the cache the build above filled, for every platform the app lists.
+      - name: Push
+        if: ${{ env.RELEASE == 'true' }}
+        id: push
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          source: ./apps/${{ matrix.app }}
+          files: |
+            ./docker-bake.hcl
+            cwd://${{ steps.meta.outputs.bake-file }}
+          targets: image
+          set: |
+            *.platform=${{ steps.options.outputs.platforms }}
+            *.output=type=image,push=true
+            *.cache-from=type=gha,scope=${{ matrix.app }}
+
+      - name: Get Digest
+        if: ${{ env.RELEASE == 'true' }}
+        id: digest
+        env:
+          METADATA: ${{ steps.push.outputs.metadata }}
+        run: |
+          digest="$(jq -er '.image."containerimage.digest"' <<<"${METADATA}")"
+          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
+          echo "Pushed ${digest}" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Attest
+        if: ${{ env.RELEASE == 'true' }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          push-to-registry: true
+          subject-name: ghcr.io/${{ github.repository_owner }}/${{ matrix.app }}
+          subject-digest: ${{ steps.digest.outputs.digest }}
+
+  status:
+    if: ${{ !cancelled() }}
+    name: Build Success
+    needs:
+      - changed
+      - build
+    runs-on: ubuntu-26.04
+    permissions: {}
+    steps:
+      - name: Any Jobs Failed?
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: exit 1

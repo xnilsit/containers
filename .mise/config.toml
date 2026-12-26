@@ -1,0 +1,40 @@
+min_version = "2026.11.1"
+
+[settings]
+experimental = true
+
+[tools]
+actionlint = "1.7.12"
+gh = "2.108.0"
+jq = "1.8.2"
+shellcheck = "0.12.0"
+yq = "4.55.1"
+zizmor = "1.33.1"
+
+[tasks.lint]
+description = "Lint the workflows and scripts"
+run = [
+  "actionlint",
+  "zizmor --offline .",
+  "shellcheck apps/*/test.sh apps/*/rootfs/*.sh",
+]
+
+[tasks.local-build]
+description = "Build an app into the local Docker daemon and run its test"
+usage = '''
+arg "<app>"
+'''
+dir = "{{config_root}}/apps/{{usage.app}}"
+run = '''
+docker buildx bake image-local
+image="$(docker buildx bake image-local --print --progress=quiet | jq -r '.target."image-local".tags[0]')"
+[ ! -x ./test.sh ] || ./test.sh "${image}"
+'''
+
+[tasks.remote-build]
+description = "Trigger a build of an app in GitHub Actions"
+usage = '''
+arg "<app>"
+arg "[release]" help="push the image (default: false)"
+'''
+run = 'gh workflow run build.yaml -f app="${usage_app}" -f release="${usage_release:-false}"'
