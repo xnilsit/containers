@@ -1,6 +1,6 @@
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
-  extends: ["github>home-operations/renovate-presets#12.0.0"],
+  extends: ["github>home-operations/renovate-presets#12.1.0"],
   schedule: ["every weekend"],
   // ghcr.io carries no releaseTimestamp, which parks updates forever
   minimumReleaseAgeBehaviour: "timestamp-optional",
