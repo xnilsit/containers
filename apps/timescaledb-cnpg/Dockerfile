@@ -10,7 +10,7 @@
 # The builder stage IS the operand image, so the extension is compiled against
 # the exact PostgreSQL major, Debian release and architecture it will run on.
 # renovate: datasource=docker depName=ghcr.io/cloudnative-pg/postgresql
-ARG BASE=ghcr.io/cloudnative-pg/postgresql:18-minimal-trixie@sha256:ab3f69f6704b134a409636e74c0f7f6c6550826511687d9ae720ff0488612da0
+ARG BASE=ghcr.io/cloudnative-pg/postgresql:18-minimal-trixie@sha256:f438b123b736732a3632dd6475336f28f5ba6f0ae947f0a857d554b03d4d980d
 
 FROM ${BASE} AS builder
 
